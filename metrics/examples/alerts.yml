@@ -1,0 +1,100 @@
+# Example Prometheus alerting rules for BoltDB metrics
+#
+# Add these rules to your Prometheus alerting configuration.
+# Adjust thresholds based on your specific application requirements.
+
+groups:
+  - name: bolt_database
+    rules:
+      # Alert when too many read transactions are open
+      - alert: BoltHighOpenTransactions
+        expr: bolt_transactions_open > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High number of open Bolt transactions"
+          description: "Database {{ $labels.database }} has {{ $value }} open transactions, which may indicate a transaction leak."
+
+      # Alert when open transactions are critically high
+      - alert: BoltCriticalOpenTransactions
+        expr: bolt_transactions_open > 500
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical number of open Bolt transactions"
+          description: "Database {{ $labels.database }} has {{ $value }} open transactions. Immediate investigation required."
+
+      # Alert when free pages are very high (may need compaction)
+      - alert: BoltHighFragmentation
+        expr: bolt_freelist_free_pages > 10000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bolt database may need compaction"
+          description: "Database {{ $labels.database }} has {{ $value }} free pages. Consider running compaction."
+
+      # Alert when freelist memory usage is high
+      - alert: BoltHighFreelistMemory
+        expr: bolt_freelist_inuse_bytes > 100000000  # 100MB
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bolt freelist using significant memory"
+          description: "Database {{ $labels.database }} freelist is using {{ $value | humanize1024 }}B of memory."
+
+      # Alert on high write latency
+      - alert: BoltHighWriteLatency
+        expr: |
+          (rate(bolt_write_seconds_total[5m]) / rate(bolt_write_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Bolt write latency"
+          description: "Database {{ $labels.database }} average write latency is {{ $value | printf \"%.3f\" }}s."
+
+      # Alert on high rebalance time
+      - alert: BoltHighRebalanceTime
+        expr: |
+          (rate(bolt_rebalance_seconds_total[5m]) / rate(bolt_rebalance_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Bolt rebalance latency"
+          description: "Database {{ $labels.database }} average rebalance time is {{ $value | printf \"%.3f\" }}s."
+
+      # Alert when no writes are happening (potential issue)
+      - alert: BoltNoWrites
+        expr: rate(bolt_write_total[5m]) == 0
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "No Bolt database writes"
+          description: "Database {{ $labels.database }} has had no writes for 15 minutes."
+
+      # Alert on sudden spike in transaction rate
+      - alert: BoltTransactionSpike
+        expr: |
+          rate(bolt_transactions_total[1m]) > 2 * rate(bolt_transactions_total[10m])
+        for: 2m
+        labels:
+          severity: info
+        annotations:
+          summary: "Spike in Bolt transaction rate"
+          description: "Database {{ $labels.database }} transaction rate has doubled compared to the 10-minute average."
+
+      # Alert when page allocations are growing rapidly
+      - alert: BoltRapidPageAllocation
+        expr: rate(bolt_page_allocations_total[5m]) > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Rapid page allocation in Bolt"
+          description: "Database {{ $labels.database }} is allocating {{ $value | printf \"%.0f\" }} pages per second."
