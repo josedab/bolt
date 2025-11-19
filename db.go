@@ -1,6 +1,7 @@
 package bolt
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -297,7 +298,7 @@ func (db *DB) mmap(minsz int) error {
 // munmap unmaps the data file from memory.
 func (db *DB) munmap() error {
 	if err := munmap(db); err != nil {
-		return fmt.Errorf("unmap error: " + err.Error())
+		return fmt.Errorf("unmap error: %s", err.Error())
 	}
 	return nil
 }
@@ -463,6 +464,43 @@ func (db *DB) Begin(writable bool) (*Tx, error) {
 	return db.beginTx()
 }
 
+// BeginContext starts a new transaction with the provided context.
+// The context can be used to cancel the transaction or set a timeout.
+// Multiple read-only transactions can be used concurrently but only one
+// write transaction can be used at a time. Starting multiple write transactions
+// will cause the calls to block and be serialized until the current write
+// transaction finishes.
+//
+// Transactions should not be dependent on one another. Opening a read
+// transaction and a write transaction in the same goroutine can cause the
+// writer to deadlock because the database periodically needs to re-mmap itself
+// as it grows and it cannot do that while a read transaction is open.
+//
+// If a long running read transaction (for example, a snapshot transaction) is
+// needed, you might want to set DB.InitialMmapSize to a large enough value
+// to avoid potential blocking of write transaction.
+//
+// IMPORTANT: You must close read-only transactions after you are finished or
+// else the database will not reclaim old pages.
+func (db *DB) BeginContext(ctx context.Context, writable bool) (*Tx, error) {
+	// Check context before starting
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+	}
+
+	t, err := db.Begin(writable)
+	if err != nil {
+		return nil, err
+	}
+
+	// Store context in transaction
+	t.ctx = ctx
+
+	return t, nil
+}
+
 func (db *DB) beginTx() (*Tx, error) {
 	// Lock the meta pages while we initialize the transaction. We obtain
 	// the meta lock before the mmap lock because that's the order that the
@@ -605,6 +643,61 @@ func (db *DB) Update(fn func(*Tx) error) error {
 	return t.Commit()
 }
 
+// UpdateContext executes a function within the context of a read-write managed transaction
+// with context support for cancellation and timeouts.
+// If no error is returned from the function then the transaction is committed.
+// If an error is returned then the entire transaction is rolled back.
+// Any error that is returned from the function or returned from the commit is
+// returned from the UpdateContext() method.
+//
+// The transaction will be rolled back if the context is cancelled before commit.
+//
+// Attempting to manually commit or rollback within the function will cause a panic.
+func (db *DB) UpdateContext(ctx context.Context, fn func(*Tx) error) error {
+	// Check context before starting
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+
+	t, err := db.Begin(true)
+	if err != nil {
+		return err
+	}
+
+	// Store context in transaction
+	t.ctx = ctx
+
+	// Make sure the transaction rolls back in the event of a panic.
+	defer func() {
+		if t.db != nil {
+			t.rollback()
+		}
+	}()
+
+	// Mark as a managed tx so that the inner function cannot manually commit.
+	t.managed = true
+
+	// If an error is returned from the function then rollback and return error.
+	err = fn(t)
+	t.managed = false
+	if err != nil {
+		_ = t.Rollback()
+		return err
+	}
+
+	// Check context before commit
+	select {
+	case <-ctx.Done():
+		_ = t.Rollback()
+		return ctx.Err()
+	default:
+	}
+
+	return t.Commit()
+}
+
 // View executes a function within the context of a managed read-only transaction.
 // Any error that is returned from the function is returned from the View() method.
 //
@@ -638,6 +731,60 @@ func (db *DB) View(fn func(*Tx) error) error {
 	}
 
 	return nil
+}
+
+// ViewContext executes a function within the context of a managed read-only transaction
+// with context support for cancellation and timeouts.
+// Any error that is returned from the function is returned from the ViewContext() method.
+//
+// The transaction will be rolled back if the context is cancelled during execution.
+//
+// Attempting to manually rollback within the function will cause a panic.
+func (db *DB) ViewContext(ctx context.Context, fn func(*Tx) error) error {
+	// Check context before starting
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+
+	t, err := db.Begin(false)
+	if err != nil {
+		return err
+	}
+
+	// Store context in transaction
+	t.ctx = ctx
+
+	// Make sure the transaction rolls back in the event of a panic.
+	defer func() {
+		if t.db != nil {
+			t.rollback()
+		}
+	}()
+
+	// Mark as a managed tx so that the inner function cannot manually rollback.
+	t.managed = true
+
+	// Run function with context checking
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- fn(t)
+	}()
+
+	select {
+	case err := <-errCh:
+		t.managed = false
+		if err != nil {
+			_ = t.Rollback()
+			return err
+		}
+		return t.Rollback()
+	case <-ctx.Done():
+		t.managed = false
+		_ = t.Rollback()
+		return ctx.Err()
+	}
 }
 
 // Batch calls fn as part of a batch. It behaves similar to Update,

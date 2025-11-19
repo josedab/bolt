@@ -50,6 +50,7 @@ Shopify and Heroku use Bolt-backed services every day.
     - [Read-only transactions](#read-only-transactions)
     - [Batch read-write transactions](#batch-read-write-transactions)
     - [Managing transactions manually](#managing-transactions-manually)
+    - [Context-aware transactions](#context-aware-transactions)
   - [Using buckets](#using-buckets)
   - [Using key/value pairs](#using-keyvalue-pairs)
   - [Autoincrementing integer for the bucket](#autoincrementing-integer-for-the-bucket)
@@ -253,6 +254,76 @@ if err := tx.Commit(); err != nil {
 
 The first argument to `DB.Begin()` is a boolean stating if the transaction
 should be writable.
+
+
+#### Context-aware transactions
+
+Bolt provides context-aware versions of transaction methods that support
+cancellation and timeouts through Go's `context.Context`. This is useful for:
+
+- HTTP handlers that should cancel database work when clients disconnect
+- Graceful shutdown with timeout-bounded cleanup
+- Preventing runaway transactions
+
+**ViewContext** - Read-only transaction with context support:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+defer cancel()
+
+err := db.ViewContext(ctx, func(tx *bolt.Tx) error {
+    b := tx.Bucket([]byte("MyBucket"))
+    v := b.Get([]byte("key"))
+    // Process data...
+    return nil
+})
+
+if err == context.DeadlineExceeded {
+    // Handle timeout
+}
+```
+
+**UpdateContext** - Read-write transaction with context support:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+defer cancel()
+
+err := db.UpdateContext(ctx, func(tx *bolt.Tx) error {
+    b := tx.Bucket([]byte("MyBucket"))
+    return b.Put([]byte("key"), []byte("value"))
+})
+
+if err == context.Canceled {
+    // Transaction was rolled back due to cancellation
+}
+```
+
+**BeginContext** - Manual transaction with context support:
+
+```go
+ctx := context.Background()
+tx, err := db.BeginContext(ctx, true) // writable transaction
+if err != nil {
+    return err
+}
+defer tx.Rollback()
+
+// Access context from within transaction
+txCtx := tx.Context()
+
+// Use the transaction...
+if err := tx.Commit(); err != nil {
+    return err
+}
+```
+
+The context is stored in the transaction and can be accessed via `tx.Context()`.
+This allows you to pass request-scoped values (like trace IDs) through to
+your transaction handlers.
+
+Note: If the context is cancelled before the transaction commits, `UpdateContext`
+will automatically roll back the transaction and return the context error.
 
 
 ### Using buckets
