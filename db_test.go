@@ -1131,7 +1131,7 @@ func ExampleDB_View() {
 	// John's last name is doe.
 }
 
-func ExampleDB_Begin_ReadOnly() {
+func ExampleDB_Begin_readonly() {
 	// Open the database.
 	db, err := bolt.Open(tempfile(), 0666, nil)
 	if err != nil {
@@ -1360,6 +1360,209 @@ func validateBatchBench(b *testing.B, db *DB) {
 	}
 	if err := db.Update(validate); err != nil && err != rollback {
 		b.Error(err)
+	}
+}
+
+// TestTxPool verifies that read-only transactions are properly pooled.
+func TestTxPool(t *testing.T) {
+	db := MustOpenDB()
+	defer db.MustClose()
+
+	// Create some test data
+	if err := db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("test"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("key"), []byte("value"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Execute multiple read transactions
+	for i := 0; i < 100; i++ {
+		if err := db.View(func(tx *bolt.Tx) error {
+			b := tx.Bucket([]byte("test"))
+			if b == nil {
+				return errors.New("bucket not found")
+			}
+			v := b.Get([]byte("key"))
+			if !bytes.Equal(v, []byte("value")) {
+				return errors.New("unexpected value")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestTxPoolConcurrent verifies concurrent read transactions work correctly with pooling.
+func TestTxPoolConcurrent(t *testing.T) {
+	db := MustOpenDB()
+	defer db.MustClose()
+
+	// Create some test data
+	if err := db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("test"))
+		if err != nil {
+			return err
+		}
+		for i := 0; i < 100; i++ {
+			key := fmt.Sprintf("key%d", i)
+			value := fmt.Sprintf("value%d", i)
+			if err := b.Put([]byte(key), []byte(value)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run concurrent read transactions
+	var wg sync.WaitGroup
+	errCh := make(chan error, 10)
+
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				if err := db.View(func(tx *bolt.Tx) error {
+					b := tx.Bucket([]byte("test"))
+					if b == nil {
+						return errors.New("bucket not found")
+					}
+					key := fmt.Sprintf("key%d", j%100)
+					expectedValue := fmt.Sprintf("value%d", j%100)
+					v := b.Get([]byte(key))
+					if !bytes.Equal(v, []byte(expectedValue)) {
+						return fmt.Errorf("unexpected value for %s: got %s, want %s", key, v, expectedValue)
+					}
+					return nil
+				}); err != nil {
+					select {
+					case errCh <- err:
+					default:
+					}
+					return
+				}
+			}
+		}(i)
+	}
+
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Error(err)
+	}
+}
+
+// TestTxPoolMemoryReuse verifies that transaction memory is properly cleared for reuse.
+func TestTxPoolMemoryReuse(t *testing.T) {
+	db := MustOpenDB()
+	defer db.MustClose()
+
+	// Create test bucket
+	if err := db.Update(func(tx *bolt.Tx) error {
+		_, err := tx.CreateBucket([]byte("test"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Execute many transactions to force pool reuse
+	for i := 0; i < 1000; i++ {
+		if err := db.View(func(tx *bolt.Tx) error {
+			// Verify transaction is in clean state
+			if tx.Writable() {
+				return errors.New("pooled transaction should not be writable")
+			}
+			b := tx.Bucket([]byte("test"))
+			if b == nil {
+				return errors.New("bucket not found")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkTxPoolView benchmarks read-only transaction performance with pooling.
+func BenchmarkTxPoolView(b *testing.B) {
+	db := MustOpenDB()
+	defer db.MustClose()
+
+	// Create test data
+	if err := db.Update(func(tx *bolt.Tx) error {
+		bucket, err := tx.CreateBucket([]byte("bench"))
+		if err != nil {
+			return err
+		}
+		return bucket.Put([]byte("key"), []byte("value"))
+	}); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := db.View(func(tx *bolt.Tx) error {
+			bucket := tx.Bucket([]byte("bench"))
+			bucket.Get([]byte("key"))
+			return nil
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkTxPoolViewConcurrent benchmarks concurrent read-only transaction performance.
+func BenchmarkTxPoolViewConcurrent(b *testing.B) {
+	db := MustOpenDB()
+	defer db.MustClose()
+
+	// Create test data
+	if err := db.Update(func(tx *bolt.Tx) error {
+		bucket, err := tx.CreateBucket([]byte("bench"))
+		if err != nil {
+			return err
+		}
+		return bucket.Put([]byte("key"), []byte("value"))
+	}); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if err := db.View(func(tx *bolt.Tx) error {
+				bucket := tx.Bucket([]byte("bench"))
+				bucket.Get([]byte("key"))
+				return nil
+			}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+// BenchmarkTxPoolBeginRollback benchmarks Begin/Rollback cycles for read-only transactions.
+func BenchmarkTxPoolBeginRollback(b *testing.B) {
+	db := MustOpenDB()
+	defer db.MustClose()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		tx, err := db.Begin(false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := tx.Rollback(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 

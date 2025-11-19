@@ -261,6 +261,7 @@ func (tx *Tx) close() {
 	if tx.db == nil {
 		return
 	}
+
 	if tx.writable {
 		// Grab freelist stats.
 		var freelistFreeN = tx.db.freelist.free_count()
@@ -283,11 +284,30 @@ func (tx *Tx) close() {
 		tx.db.removeTx(tx)
 	}
 
-	// Clear all references.
+	// Clear all references for reuse.
 	tx.db = nil
 	tx.meta = nil
 	tx.root = Bucket{tx: tx}
 	tx.pages = nil
+	tx.stats = TxStats{}
+	tx.commitHandlers = nil
+	tx.WriteFlag = 0
+	tx.writable = false
+	tx.managed = false
+}
+
+// reset clears the transaction state for reuse.
+// This is called internally when returning transactions to the pool.
+func (tx *Tx) reset() {
+	tx.writable = false
+	tx.managed = false
+	tx.db = nil
+	tx.meta = nil
+	tx.root = Bucket{}
+	tx.pages = nil
+	tx.stats = TxStats{}
+	tx.commitHandlers = nil
+	tx.WriteFlag = 0
 }
 
 // Copy writes the entire database to a writer.

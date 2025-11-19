@@ -111,6 +111,7 @@ type DB struct {
 	stats    Stats
 
 	pagePool sync.Pool
+	txPool   sync.Pool
 
 	batchMu sync.Mutex
 	batch   *batch
@@ -226,6 +227,13 @@ func Open(path string, mode os.FileMode, options *Options) (*DB, error) {
 		},
 	}
 
+	// Initialize transaction pool for read-only transactions.
+	db.txPool = sync.Pool{
+		New: func() interface{} {
+			return &Tx{}
+		},
+	}
+
 	// Memory map the data file.
 	if err := db.mmap(options.InitialMmapSize); err != nil {
 		_ = db.close()
@@ -297,7 +305,7 @@ func (db *DB) mmap(minsz int) error {
 // munmap unmaps the data file from memory.
 func (db *DB) munmap() error {
 	if err := munmap(db); err != nil {
-		return fmt.Errorf("unmap error: " + err.Error())
+		return fmt.Errorf("unmap error: %s", err.Error())
 	}
 	return nil
 }
@@ -501,6 +509,42 @@ func (db *DB) beginTx() (*Tx, error) {
 	return t, nil
 }
 
+// beginTxFromPool starts a new read-only transaction using a pooled transaction.
+// This is used by View() to reduce allocation overhead for high-frequency read operations.
+func (db *DB) beginTxFromPool() (*Tx, error) {
+	// Lock the meta pages while we initialize the transaction.
+	db.metalock.Lock()
+
+	// Obtain a read-only lock on the mmap.
+	db.mmaplock.RLock()
+
+	// Exit if the database is not open yet.
+	if !db.opened {
+		db.mmaplock.RUnlock()
+		db.metalock.Unlock()
+		return nil, ErrDatabaseNotOpen
+	}
+
+	// Get transaction from pool and initialize it.
+	t := db.txPool.Get().(*Tx)
+	t.init(db)
+
+	// Keep track of transaction until it closes.
+	db.txs = append(db.txs, t)
+	n := len(db.txs)
+
+	// Unlock the meta pages.
+	db.metalock.Unlock()
+
+	// Update the transaction stats.
+	db.statlock.Lock()
+	db.stats.TxN++
+	db.stats.OpenTxN = n
+	db.statlock.Unlock()
+
+	return t, nil
+}
+
 func (db *DB) beginRWTx() (*Tx, error) {
 	// If the database was opened with Options.ReadOnly, return an error.
 	if db.readOnly {
@@ -610,7 +654,8 @@ func (db *DB) Update(fn func(*Tx) error) error {
 //
 // Attempting to manually rollback within the function will cause a panic.
 func (db *DB) View(fn func(*Tx) error) error {
-	t, err := db.Begin(false)
+	// Get transaction from pool for better performance.
+	t, err := db.beginTxFromPool()
 	if err != nil {
 		return err
 	}
@@ -620,6 +665,11 @@ func (db *DB) View(fn func(*Tx) error) error {
 		if t.db != nil {
 			t.rollback()
 		}
+		// Return transaction to pool after rollback is complete.
+		// This must happen after all operations on the transaction are done
+		// to avoid race conditions where another goroutine gets the same
+		// transaction from the pool while we still have a reference to it.
+		db.txPool.Put(t)
 	}()
 
 	// Mark as a managed tx so that the inner function cannot manually rollback.
