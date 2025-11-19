@@ -123,6 +123,20 @@ an indefinite wait you can pass a timeout option to the `Open()` function:
 db, err := bolt.Open("my.db", 0600, &bolt.Options{Timeout: 1 * time.Second})
 ```
 
+#### Parallel Write Workers
+
+Bolt can use parallel workers to write dirty pages to disk during transaction
+commit, which can improve write throughput on SSDs. By default, Bolt uses
+`runtime.NumCPU()` workers (capped at 16). You can customize this:
+
+```go
+db, err := bolt.Open("my.db", 0600, &bolt.Options{WriteWorkers: 8})
+```
+
+Setting `WriteWorkers` to 1 will use sequential writes, which may be preferable
+for HDDs or when debugging. For NVMe SSDs with high parallelism, values of 8-16
+typically provide good performance.
+
 
 ### Transactions
 
@@ -773,8 +787,9 @@ It's important to pick the right tool for the job and Bolt is no exception.
 Here are a few things to note when evaluating and using Bolt:
 
 * Bolt is good for read intensive workloads. Sequential write performance is
-  also fast but random writes can be slow. You can use `DB.Batch()` or add a
-  write-ahead log to help mitigate this issue.
+  also fast but random writes can be slow. You can use `DB.Batch()`, parallel
+  write workers (via `WriteWorkers` option), or add a write-ahead log to help
+  mitigate this issue.
 
 * Bolt uses a B+tree internally so there can be a lot of random page access.
   SSDs provide a significant performance boost over spinning disks.

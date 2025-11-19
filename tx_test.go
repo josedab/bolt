@@ -714,3 +714,262 @@ func ExampleTx_CopyFile() {
 	// Output:
 	// The value for 'foo' in the clone is: bar
 }
+
+// Ensure that parallel writes work correctly with custom WriteWorkers option.
+func TestTx_ParallelWrite_CustomWorkers(t *testing.T) {
+	path := tempfile()
+	defer os.Remove(path)
+
+	// Open database with specific number of write workers
+	db, err := bolt.Open(path, 0666, &bolt.Options{
+		WriteWorkers: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Create a bucket and write multiple keys to generate multiple pages
+	if err := db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("widgets"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Write enough data to create multiple pages
+		for i := 0; i < 1000; i++ {
+			key := fmt.Sprintf("key%05d", i)
+			value := fmt.Sprintf("value%05d", i)
+			if err := b.Put([]byte(key), []byte(value)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify data was written correctly
+	if err := db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("widgets"))
+		for i := 0; i < 1000; i++ {
+			key := fmt.Sprintf("key%05d", i)
+			expectedValue := fmt.Sprintf("value%05d", i)
+			value := b.Get([]byte(key))
+			if string(value) != expectedValue {
+				t.Fatalf("unexpected value for key %s: got %s, want %s", key, value, expectedValue)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Ensure that parallel writes maintain data integrity with large datasets.
+func TestTx_ParallelWrite_LargeDataset(t *testing.T) {
+	path := tempfile()
+	defer os.Remove(path)
+
+	db, err := bolt.Open(path, 0666, &bolt.Options{
+		WriteWorkers: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Write a large dataset in multiple transactions
+	for txNum := 0; txNum < 10; txNum++ {
+		if err := db.Update(func(tx *bolt.Tx) error {
+			b, err := tx.CreateBucketIfNotExists([]byte("widgets"))
+			if err != nil {
+				return err
+			}
+
+			for i := 0; i < 100; i++ {
+				key := fmt.Sprintf("tx%02d-key%03d", txNum, i)
+				value := fmt.Sprintf("tx%02d-value%03d", txNum, i)
+				if err := b.Put([]byte(key), []byte(value)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Verify all data
+	if err := db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("widgets"))
+		for txNum := 0; txNum < 10; txNum++ {
+			for i := 0; i < 100; i++ {
+				key := fmt.Sprintf("tx%02d-key%03d", txNum, i)
+				expectedValue := fmt.Sprintf("tx%02d-value%03d", txNum, i)
+				value := b.Get([]byte(key))
+				if string(value) != expectedValue {
+					t.Fatalf("unexpected value for key %s: got %s, want %s", key, value, expectedValue)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Ensure that sequential writes still work when WriteWorkers is set to 1.
+func TestTx_ParallelWrite_SingleWorker(t *testing.T) {
+	path := tempfile()
+	defer os.Remove(path)
+
+	db, err := bolt.Open(path, 0666, &bolt.Options{
+		WriteWorkers: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("widgets"))
+		if err != nil {
+			return err
+		}
+
+		for i := 0; i < 100; i++ {
+			key := fmt.Sprintf("key%03d", i)
+			value := fmt.Sprintf("value%03d", i)
+			if err := b.Put([]byte(key), []byte(value)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify data
+	if err := db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("widgets"))
+		for i := 0; i < 100; i++ {
+			key := fmt.Sprintf("key%03d", i)
+			expectedValue := fmt.Sprintf("value%03d", i)
+			value := b.Get([]byte(key))
+			if string(value) != expectedValue {
+				t.Fatalf("unexpected value for key %s: got %s, want %s", key, value, expectedValue)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Ensure that the default WriteWorkers is used when not specified.
+func TestTx_ParallelWrite_DefaultWorkers(t *testing.T) {
+	path := tempfile()
+	defer os.Remove(path)
+
+	// Open with nil options (uses defaults)
+	db, err := bolt.Open(path, 0666, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("widgets"))
+		if err != nil {
+			return err
+		}
+
+		for i := 0; i < 500; i++ {
+			key := fmt.Sprintf("key%04d", i)
+			value := fmt.Sprintf("value%04d", i)
+			if err := b.Put([]byte(key), []byte(value)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify data
+	if err := db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("widgets"))
+		for i := 0; i < 500; i++ {
+			key := fmt.Sprintf("key%04d", i)
+			expectedValue := fmt.Sprintf("value%04d", i)
+			value := b.Get([]byte(key))
+			if string(value) != expectedValue {
+				t.Fatalf("unexpected value for key %s: got %s, want %s", key, value, expectedValue)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Ensure that parallel writes handle multiple buckets correctly.
+func TestTx_ParallelWrite_MultipleBuckets(t *testing.T) {
+	path := tempfile()
+	defer os.Remove(path)
+
+	db, err := bolt.Open(path, 0666, &bolt.Options{
+		WriteWorkers: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Create multiple buckets with data
+	if err := db.Update(func(tx *bolt.Tx) error {
+		for bucketNum := 0; bucketNum < 5; bucketNum++ {
+			bucketName := fmt.Sprintf("bucket%d", bucketNum)
+			b, err := tx.CreateBucket([]byte(bucketName))
+			if err != nil {
+				return err
+			}
+
+			for i := 0; i < 100; i++ {
+				key := fmt.Sprintf("key%03d", i)
+				value := fmt.Sprintf("bucket%d-value%03d", bucketNum, i)
+				if err := b.Put([]byte(key), []byte(value)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify all data in all buckets
+	if err := db.View(func(tx *bolt.Tx) error {
+		for bucketNum := 0; bucketNum < 5; bucketNum++ {
+			bucketName := fmt.Sprintf("bucket%d", bucketNum)
+			b := tx.Bucket([]byte(bucketName))
+			if b == nil {
+				t.Fatalf("bucket %s not found", bucketName)
+			}
+
+			for i := 0; i < 100; i++ {
+				key := fmt.Sprintf("key%03d", i)
+				expectedValue := fmt.Sprintf("bucket%d-value%03d", bucketNum, i)
+				value := b.Get([]byte(key))
+				if string(value) != expectedValue {
+					t.Fatalf("unexpected value for key %s in bucket %s: got %s, want %s",
+						key, bucketName, value, expectedValue)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

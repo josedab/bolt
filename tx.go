@@ -470,6 +470,43 @@ func (tx *Tx) allocate(count int) (*page, error) {
 	return p, nil
 }
 
+// writeJob represents a single page write operation.
+type writeJob struct {
+	data   []byte
+	offset int64
+	result chan error
+}
+
+// pageWriter manages a pool of worker goroutines for parallel page writes.
+type pageWriter struct {
+	db      *DB
+	workers int
+	jobs    chan writeJob
+}
+
+// newPageWriter creates a new page writer with the specified number of workers.
+func newPageWriter(db *DB, workers int) *pageWriter {
+	pw := &pageWriter{
+		db:      db,
+		workers: workers,
+		jobs:    make(chan writeJob, workers*2),
+	}
+
+	for i := 0; i < workers; i++ {
+		go pw.worker()
+	}
+
+	return pw
+}
+
+// worker processes write jobs from the jobs channel.
+func (pw *pageWriter) worker() {
+	for job := range pw.jobs {
+		_, err := pw.db.ops.writeAt(job.data, job.offset)
+		job.result <- err
+	}
+}
+
 // write writes any dirty pages to disk.
 func (tx *Tx) write() error {
 	// Sort pages by id.
@@ -481,6 +518,23 @@ func (tx *Tx) write() error {
 	tx.pages = make(map[pgid]*page)
 	sort.Sort(pages)
 
+	// Determine the number of workers to use.
+	workers := tx.db.writeWorkers
+	if workers > len(pages) {
+		workers = len(pages)
+	}
+
+	// Use sequential writes for small number of pages or single worker.
+	if workers <= 1 || len(pages) <= 1 {
+		return tx.writeSequential(pages)
+	}
+
+	// Use parallel writes for better throughput.
+	return tx.writeParallel(pages, workers)
+}
+
+// writeSequential writes pages to disk sequentially (original implementation).
+func (tx *Tx) writeSequential(pages pages) error {
 	// Write pages to disk in order.
 	for _, p := range pages {
 		size := (int(p.overflow) + 1) * tx.db.pageSize
@@ -517,6 +571,98 @@ func (tx *Tx) write() error {
 	}
 
 	// Ignore file sync if flag is set on DB.
+	if !tx.db.NoSync || IgnoreNoSync {
+		if err := fdatasync(tx.db); err != nil {
+			return err
+		}
+	}
+
+	// Put small pages back to page pool.
+	for _, p := range pages {
+		// Ignore page sizes over 1 page.
+		// These are allocated using make() instead of the page pool.
+		if int(p.overflow) != 0 {
+			continue
+		}
+
+		buf := (*[maxAllocSize]byte)(unsafe.Pointer(p))[:tx.db.pageSize]
+
+		// See https://go.googlesource.com/go/+/f03c9202c43e0abb130669852082117ca50aa9b1
+		for i := range buf {
+			buf[i] = 0
+		}
+		tx.db.pagePool.Put(buf)
+	}
+
+	return nil
+}
+
+// writeParallel writes pages to disk using parallel workers.
+func (tx *Tx) writeParallel(pages pages, workers int) error {
+	// Create writer pool.
+	pw := newPageWriter(tx.db, workers)
+	defer close(pw.jobs)
+
+	// Submit all write jobs.
+	// We need to handle pages that may require chunked writes.
+	type writeResult struct {
+		pageIdx int
+		results []chan error
+	}
+	allResults := make([]writeResult, len(pages))
+
+	for i, p := range pages {
+		size := (int(p.overflow) + 1) * tx.db.pageSize
+		offset := int64(p.id) * int64(tx.db.pageSize)
+		ptr := (*[maxAllocSize]byte)(unsafe.Pointer(p))
+
+		var chunkResults []chan error
+
+		// Submit write jobs for each chunk of the page.
+		for size > 0 {
+			// Limit our write to our max allocation size.
+			sz := size
+			if sz > maxAllocSize-1 {
+				sz = maxAllocSize - 1
+			}
+
+			// Create buffer for this chunk.
+			buf := ptr[:sz]
+
+			// Create result channel and submit job.
+			result := make(chan error, 1)
+			chunkResults = append(chunkResults, result)
+			pw.jobs <- writeJob{
+				data:   buf,
+				offset: offset,
+				result: result,
+			}
+
+			// Move to next chunk.
+			size -= sz
+			if size > 0 {
+				offset += int64(sz)
+				ptr = (*[maxAllocSize]byte)(unsafe.Pointer(&ptr[sz]))
+			}
+		}
+
+		allResults[i] = writeResult{
+			pageIdx: i,
+			results: chunkResults,
+		}
+	}
+
+	// Collect results and check for errors.
+	for _, wr := range allResults {
+		for _, result := range wr.results {
+			if err := <-result; err != nil {
+				return fmt.Errorf("page %d write failed: %w", pages[wr.pageIdx].id, err)
+			}
+			tx.stats.Write++
+		}
+	}
+
+	// Single fsync after all writes.
 	if !tx.db.NoSync || IgnoreNoSync {
 		if err := fdatasync(tx.db); err != nil {
 			return err

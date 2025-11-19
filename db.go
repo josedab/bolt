@@ -124,6 +124,9 @@ type DB struct {
 		writeAt func(b []byte, off int64) (n int, err error)
 	}
 
+	// writeWorkers is the number of parallel write workers for page writes.
+	writeWorkers int
+
 	// Read only mode.
 	// When true, Update() and Begin(true) return ErrDatabaseReadOnly immediately.
 	readOnly bool
@@ -161,6 +164,16 @@ func Open(path string, mode os.FileMode, options *Options) (*DB, error) {
 	db.MaxBatchSize = DefaultMaxBatchSize
 	db.MaxBatchDelay = DefaultMaxBatchDelay
 	db.AllocSize = DefaultAllocSize
+
+	// Set write workers, defaulting to NumCPU capped at 16.
+	if options.WriteWorkers > 0 {
+		db.writeWorkers = options.WriteWorkers
+	} else {
+		db.writeWorkers = runtime.NumCPU()
+		if db.writeWorkers > 16 {
+			db.writeWorkers = 16
+		}
+	}
 
 	flag := os.O_RDWR
 	if options.ReadOnly {
@@ -917,6 +930,14 @@ type Options struct {
 	// If initialMmapSize is smaller than the previous database size,
 	// it takes no effect.
 	InitialMmapSize int
+
+	// WriteWorkers sets the number of parallel write workers for
+	// writing dirty pages to disk during transaction commit.
+	// This can improve write throughput on SSDs that support
+	// parallel I/O operations.
+	//
+	// If <=0, defaults to runtime.NumCPU() capped at 16.
+	WriteWorkers int
 }
 
 // DefaultOptions represent the options used if nil options are passed into Open().
