@@ -196,6 +196,17 @@ Concurrent Batch calls are opportunistically combined into larger
 transactions. Batch is only useful when there are multiple goroutines
 calling it.
 
+The maximum batch size and delay can be adjusted with `DB.MaxBatchSize`
+and `DB.MaxBatchDelay`. The delay is adaptive - it automatically adjusts
+based on recent batch performance to optimize throughput. Under high load,
+the delay may be reduced to allow batches to trigger more quickly.
+
+```go
+// Configure for high throughput
+db.MaxBatchSize = 5000
+db.MaxBatchDelay = 50 * time.Millisecond
+```
+
 The trade-off is that `Batch` can call the given
 function multiple times, if parts of the transaction fail. The
 function must be idempotent and side effects must take effect only

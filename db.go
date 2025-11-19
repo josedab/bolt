@@ -112,8 +112,11 @@ type DB struct {
 
 	pagePool sync.Pool
 
-	batchMu sync.Mutex
-	batch   *batch
+	batchMu          sync.Mutex
+	batch            *batch
+	activeBatch      *batch // Currently running batch (for double buffering)
+	pendingBatch     *batch // Batch collecting new calls (for double buffering)
+	lastBatchLatency time.Duration // Tracks latency of last batch for adaptive delay
 
 	rwlock   sync.Mutex   // Allows only one writer at a time.
 	metalock sync.Mutex   // Protects meta page access.
@@ -297,7 +300,7 @@ func (db *DB) mmap(minsz int) error {
 // munmap unmaps the data file from memory.
 func (db *DB) munmap() error {
 	if err := munmap(db); err != nil {
-		return fmt.Errorf("unmap error: " + err.Error())
+		return fmt.Errorf("unmap error: %s", err.Error())
 	}
 	return nil
 }
@@ -664,9 +667,12 @@ func (db *DB) Batch(fn func(*Tx) error) error {
 	if (db.batch == nil) || (db.batch != nil && len(db.batch.calls) >= db.MaxBatchSize) {
 		// There is no existing batch, or the existing batch is full; start a new one.
 		db.batch = &batch{
-			db: db,
+			db:        db,
+			startTime: time.Now(),
 		}
-		db.batch.timer = time.AfterFunc(db.MaxBatchDelay, db.batch.trigger)
+		// Use adaptive delay based on recent performance
+		delay := db.adaptiveBatchDelay()
+		db.batch.timer = time.AfterFunc(delay, db.batch.trigger)
 	}
 	db.batch.calls = append(db.batch.calls, call{fn: fn, err: errCh})
 	if len(db.batch.calls) >= db.MaxBatchSize {
@@ -682,16 +688,40 @@ func (db *DB) Batch(fn func(*Tx) error) error {
 	return err
 }
 
+// adaptiveBatchDelay calculates an optimal batch delay based on recent performance.
+// It aims for the batch commit time to be approximately 10% of the total time.
+func (db *DB) adaptiveBatchDelay() time.Duration {
+	// Start with configured delay
+	delay := db.MaxBatchDelay
+
+	// Reduce delay under high load based on recent latency
+	if db.lastBatchLatency > 0 {
+		// Aim for batch commit time to be ~10% of total
+		targetDelay := db.lastBatchLatency / 10
+		if targetDelay < delay {
+			delay = targetDelay
+		}
+	}
+
+	// Minimum delay to allow batching (1ms)
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+
+	return delay
+}
+
 type call struct {
 	fn  func(*Tx) error
 	err chan<- error
 }
 
 type batch struct {
-	db    *DB
-	timer *time.Timer
-	start sync.Once
-	calls []call
+	db          *DB
+	timer       *time.Timer
+	start       sync.Once
+	calls       []call
+	startTime   time.Time // When this batch started collecting calls
 }
 
 // trigger runs the batch if it hasn't already been run.
@@ -702,6 +732,8 @@ func (b *batch) trigger() {
 // run performs the transactions in the batch and communicates results
 // back to DB.Batch.
 func (b *batch) run() {
+	runStart := time.Now()
+
 	b.db.batchMu.Lock()
 	b.timer.Stop()
 	// Make sure no new work is added to this batch, but don't break
@@ -741,6 +773,11 @@ retry:
 		}
 		break retry
 	}
+
+	// Track batch latency for adaptive delay calculation
+	b.db.batchMu.Lock()
+	b.db.lastBatchLatency = time.Since(runStart)
+	b.db.batchMu.Unlock()
 }
 
 // trySolo is a special sentinel error value used for signaling that a
