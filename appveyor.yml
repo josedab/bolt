@@ -2,17 +2,15 @@ version: "{build}"
 
 os: Windows Server 2012 R2
 
-clone_folder: c:\gopath\src\github.com\boltdb\bolt
+clone_folder: c:\projects\bolt
 
 environment:
-  GOPATH: c:\gopath
+  GO111MODULE: "on"
 
 install:
   - echo %PATH%
-  - echo %GOPATH%
   - go version
   - go env
-  - go get -v -t ./...
 
 build_script:
-  - go test -v ./...
+  - go test -v -timeout 10m ./...

@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/boltdb/bolt"
-	"github.com/boltdb/bolt/cmd/bolt"
+	bolt "github.com/boltdb/bolt/v2"
+	main "github.com/boltdb/bolt/v2/cmd/bolt"
 )
 
 // Ensure the "info" command can print information about a database.

@@ -1,4 +1,4 @@
-Bolt [![Coverage Status](https://coveralls.io/repos/boltdb/bolt/badge.svg?branch=master)](https://coveralls.io/r/boltdb/bolt?branch=master) [![GoDoc](https://godoc.org/github.com/boltdb/bolt?status.svg)](https://godoc.org/github.com/boltdb/bolt) ![Version](https://img.shields.io/badge/version-1.2.1-green.svg)
+Bolt [![Coverage Status](https://coveralls.io/repos/boltdb/bolt/badge.svg?branch=master)](https://coveralls.io/r/boltdb/bolt?branch=master) [![GoDoc](https://godoc.org/github.com/boltdb/bolt/v2?status.svg)](https://godoc.org/github.com/boltdb/bolt/v2) ![Version](https://img.shields.io/badge/version-2.0.0-green.svg)
 ====
 
 Bolt is a pure Go key/value store inspired by [Howard Chu's][hyc_symas]
@@ -78,11 +78,28 @@ Shopify and Heroku use Bolt-backed services every day.
 To start using Bolt, install Go and run `go get`:
 
 ```sh
-$ go get github.com/boltdb/bolt/...
+$ go get github.com/boltdb/bolt/v2@latest
 ```
 
-This will retrieve the library and install the `bolt` command line utility into
-your `$GOBIN` path.
+This will retrieve the library. To install the `bolt` command line utility:
+
+```sh
+$ go install github.com/boltdb/bolt/v2/cmd/bolt@latest
+```
+
+#### Migrating from v1
+
+If you're upgrading from v1, update your imports:
+
+```go
+// Old (v1)
+import "github.com/boltdb/bolt"
+
+// New (v2)
+import bolt "github.com/boltdb/bolt/v2"
+```
+
+The database file format is unchanged - your existing databases are fully compatible with v2.
 
 
 ### Opening a database
@@ -98,7 +115,7 @@ package main
 import (
 	"log"
 
-	"github.com/boltdb/bolt"
+	bolt "github.com/boltdb/bolt/v2"
 )
 
 func main() {
@@ -541,7 +558,7 @@ this from a read-only transaction, it will perform a hot backup and not block
 your other database reads and writes.
 
 By default, it will use a regular file handle which will utilize the operating
-system's page cache. See the [`Tx`](https://godoc.org/github.com/boltdb/bolt#Tx)
+system's page cache. See the [`Tx`](https://godoc.org/github.com/boltdb/bolt/v2#Tx)
 documentation for information about optimizing for larger-than-RAM datasets.
 
 One common use case is to backup over HTTP so you can use tools like `cURL` to

@@ -29,12 +29,21 @@ func init() {
 	flag.IntVar(&qmaxitems, "quick.maxitems", 1000, "")
 	flag.IntVar(&qmaxksize, "quick.maxksize", 1024, "")
 	flag.IntVar(&qmaxvsize, "quick.maxvsize", 1024, "")
-	flag.Parse()
+}
+
+var qseedInitialized bool
+
+func qseedInit() {
+	if qseedInitialized {
+		return
+	}
+	qseedInitialized = true
 	fmt.Fprintln(os.Stderr, "seed:", qseed)
 	fmt.Fprintf(os.Stderr, "quick settings: count=%v, items=%v, ksize=%v, vsize=%v\n", qcount, qmaxitems, qmaxksize, qmaxvsize)
 }
 
 func qconfig() *quick.Config {
+	qseedInit()
 	return &quick.Config{
 		MaxCount: qcount,
 		Rand:     rand.New(rand.NewSource(int64(qseed))),
