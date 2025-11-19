@@ -1,0 +1,29 @@
+%% Bolt MVCC Concurrency Model
+%% Commit SHA: fd01fc79c553a8e99d512a07e8e0c63d4a3ccfc5
+
+gantt
+    title Bolt MVCC: Multiple Readers, Single Writer
+    dateFormat X
+    axisFormat %s
+
+    section Writer
+    Acquire rwlock           :w1, 0, 1
+    Modify data              :w2, 1, 3
+    Commit & fsync           :w3, 3, 5
+    Release rwlock           :w4, 5, 6
+
+    section Reader 1
+    Acquire mmaplock.RLock   :r1a, 0, 1
+    Read data (txid=100)     :r1b, 1, 4
+    Release lock             :r1c, 4, 5
+
+    section Reader 2
+    Acquire mmaplock.RLock   :r2a, 2, 3
+    Read data (txid=100)     :r2b, 3, 7
+    Release lock             :r2c, 7, 8
+
+    section Reader 3
+    Waiting for Writer       :crit, r3a, 3, 6
+    Acquire mmaplock.RLock   :r3b, 6, 7
+    Read data (txid=101)     :r3c, 7, 10
+    Release lock             :r3d, 10, 11

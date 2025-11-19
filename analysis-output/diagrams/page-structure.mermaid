@@ -1,0 +1,50 @@
+%% Bolt Page Structure
+%% Commit SHA: fd01fc79c553a8e99d512a07e8e0c63d4a3ccfc5
+
+graph TB
+    subgraph "Page Header (16 bytes)"
+        ID[id: uint64<br/>Page number]
+        FLAGS[flags: uint16<br/>Page type]
+        COUNT[count: uint16<br/>Element count]
+        OVERFLOW[overflow: uint32<br/>Extra pages]
+    end
+
+    subgraph "Leaf Page Elements"
+        LE1[Element 0<br/>flags, pos, ksize, vsize]
+        LE2[Element 1<br/>flags, pos, ksize, vsize]
+        LE3[Element N<br/>...]
+
+        KV1[Key 0 | Value 0]
+        KV2[Key 1 | Value 1]
+        KV3[Key N | Value N]
+    end
+
+    subgraph "Branch Page Elements"
+        BE1[Element 0<br/>pos, ksize, pgid]
+        BE2[Element 1<br/>pos, ksize, pgid]
+        BE3[Element N<br/>...]
+
+        K1[Key 0]
+        K2[Key 1]
+        K3[Key N]
+    end
+
+    ID --- FLAGS
+    FLAGS --- COUNT
+    COUNT --- OVERFLOW
+
+    LE1 --> KV1
+    LE2 --> KV2
+    LE3 --> KV3
+
+    BE1 --> K1
+    BE2 --> K2
+    BE3 --> K3
+
+    classDef header fill:#ffecb3
+    classDef element fill:#c8e6c9
+    classDef data fill:#bbdefb
+
+    class ID,FLAGS,COUNT,OVERFLOW header
+    class LE1,LE2,LE3,BE1,BE2,BE3 element
+    class KV1,KV2,KV3,K1,K2,K3 data

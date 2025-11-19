@@ -1,0 +1,33 @@
+%% Bolt B+tree Structure
+%% Commit SHA: fd01fc79c553a8e99d512a07e8e0c63d4a3ccfc5
+
+graph TB
+    subgraph "Database File Layout"
+        META0[Meta Page 0<br/>txid: 100]
+        META1[Meta Page 1<br/>txid: 99]
+        FREELIST[Freelist Page<br/>ids: 7, 12, 15]
+        ROOT[Root Branch<br/>Page 3]
+    end
+
+    subgraph "B+tree Structure"
+        BRANCH1[Branch Node<br/>keys: 50, 100]
+        LEAF1[Leaf Node<br/>Page 4<br/>10→v1, 20→v2, 30→v3]
+        LEAF2[Leaf Node<br/>Page 5<br/>50→v4, 60→v5, 70→v6]
+        LEAF3[Leaf Node<br/>Page 6<br/>100→v7, 110→v8]
+    end
+
+    META0 --> ROOT
+    ROOT --> BRANCH1
+    BRANCH1 -->|< 50| LEAF1
+    BRANCH1 -->|50-99| LEAF2
+    BRANCH1 -->|≥ 100| LEAF3
+
+    classDef meta fill:#ffcdd2
+    classDef branch fill:#c8e6c9
+    classDef leaf fill:#bbdefb
+    classDef free fill:#f5f5f5
+
+    class META0,META1 meta
+    class ROOT,BRANCH1 branch
+    class LEAF1,LEAF2,LEAF3 leaf
+    class FREELIST free

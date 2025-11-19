@@ -1,0 +1,60 @@
+%% Bolt Data Flow Diagram
+%% Commit SHA: fd01fc79c553a8e99d512a07e8e0c63d4a3ccfc5
+
+sequenceDiagram
+    participant App as Application
+    participant DB as Database
+    participant TX as Transaction
+    participant BK as Bucket
+    participant ND as Node
+    participant FL as Freelist
+    participant PG as Page/Mmap
+
+    Note over App,PG: Write Operation Flow
+
+    App->>DB: db.Update(fn)
+    DB->>DB: rwlock.Lock()
+    DB->>TX: Begin(writable=true)
+    TX->>TX: Copy meta page
+    TX->>TX: Create page cache
+
+    App->>BK: bucket.Put(key, value)
+    BK->>ND: Materialize node from page
+    ND->>PG: Read page from mmap
+    PG-->>ND: Page data
+    ND->>ND: Binary search for position
+    ND->>ND: Insert key/value
+
+    App-->>TX: return nil
+
+    TX->>ND: Rebalance (if needed)
+    TX->>ND: Spill nodes to pages
+    ND->>ND: Split if > page size
+    ND->>FL: Free old page
+    ND->>FL: Allocate new pages
+    FL-->>ND: Page IDs
+
+    TX->>PG: Write dirty pages
+    TX->>PG: Write meta page
+    TX->>PG: fdatasync()
+
+    TX->>DB: rwlock.Unlock()
+    DB-->>App: nil
+
+    Note over App,PG: Read Operation Flow
+
+    App->>DB: db.View(fn)
+    DB->>TX: Begin(writable=false)
+    TX->>TX: Copy meta page
+    DB->>DB: mmaplock.RLock()
+
+    App->>BK: bucket.Get(key)
+    BK->>BK: Create cursor
+    BK->>PG: Search B+tree (mmap)
+    PG-->>BK: Key/value (zero-copy)
+    BK-->>App: value
+
+    App-->>TX: return nil
+    TX->>TX: Rollback (cleanup)
+    TX->>DB: mmaplock.RUnlock()
+    DB-->>App: nil

@@ -1,0 +1,53 @@
+%% Bolt Transaction Lifecycle
+%% Commit SHA: fd01fc79c553a8e99d512a07e8e0c63d4a3ccfc5
+
+stateDiagram-v2
+    [*] --> Created: db.Begin()
+
+    state Created {
+        [*] --> Initializing
+        Initializing --> ReadOnly: writable=false
+        Initializing --> ReadWrite: writable=true
+    }
+
+    ReadOnly --> Active: mmaplock.RLock()
+    ReadWrite --> Active: rwlock.Lock()
+
+    state Active {
+        [*] --> Operating
+        Operating --> Operating: Get/Put/Delete
+        Operating --> Modified: Data changed
+        Modified --> Modified: More changes
+    }
+
+    Active --> Committing: tx.Commit()
+    Active --> RollingBack: tx.Rollback()
+    Active --> RollingBack: Error returned
+
+    state Committing {
+        [*] --> Rebalancing
+        Rebalancing --> Spilling: Nodes balanced
+        Spilling --> WritingPages: Nodes spilled
+        WritingPages --> WritingMeta: Pages written
+        WritingMeta --> Syncing: Meta written
+        Syncing --> [*]: fdatasync complete
+    }
+
+    state RollingBack {
+        [*] --> FreeingPages: Release allocations
+        FreeingPages --> ReloadingFreelist
+        ReloadingFreelist --> [*]
+    }
+
+    Committing --> Closed: Success
+    RollingBack --> Closed: Complete
+
+    state Closed {
+        [*] --> ReleasingLocks
+        ReleasingLocks --> UpdatingStats
+        UpdatingStats --> RunningHandlers: If committed
+        RunningHandlers --> [*]
+        UpdatingStats --> [*]: If rolled back
+    }
+
+    Closed --> [*]

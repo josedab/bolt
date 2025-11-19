@@ -1,0 +1,83 @@
+%% Bolt Database Architecture Overview
+%% Commit SHA: fd01fc79c553a8e99d512a07e8e0c63d4a3ccfc5
+
+graph TB
+    subgraph "Application Layer"
+        APP[Application Code]
+    end
+
+    subgraph "API Layer"
+        DB[DB<br/>db.go]
+        VIEW[View]
+        UPDATE[Update]
+        BATCH[Batch]
+    end
+
+    subgraph "Transaction Layer"
+        TX[Tx<br/>tx.go]
+        COMMIT[Commit]
+        ROLLBACK[Rollback]
+    end
+
+    subgraph "Data Layer"
+        BUCKET[Bucket<br/>bucket.go]
+        CURSOR[Cursor<br/>cursor.go]
+        GET[Get]
+        PUT[Put]
+        DELETE[Delete]
+    end
+
+    subgraph "Storage Layer"
+        NODE[Node<br/>node.go]
+        PAGE[Page<br/>page.go]
+        FREELIST[Freelist<br/>freelist.go]
+    end
+
+    subgraph "OS Layer"
+        MMAP[Memory Map<br/>mmap]
+        FILE[Database File<br/>.db]
+        FLOCK[File Lock<br/>flock]
+    end
+
+    APP --> DB
+    DB --> VIEW
+    DB --> UPDATE
+    DB --> BATCH
+
+    VIEW --> TX
+    UPDATE --> TX
+    BATCH --> TX
+
+    TX --> COMMIT
+    TX --> ROLLBACK
+    TX --> BUCKET
+
+    BUCKET --> CURSOR
+    BUCKET --> GET
+    BUCKET --> PUT
+    BUCKET --> DELETE
+
+    CURSOR --> NODE
+    PUT --> NODE
+    DELETE --> NODE
+
+    NODE --> PAGE
+    NODE --> FREELIST
+
+    PAGE --> MMAP
+    FREELIST --> MMAP
+    MMAP --> FILE
+    DB --> FLOCK
+    FLOCK --> FILE
+
+    classDef apiLayer fill:#e1f5fe
+    classDef txLayer fill:#f3e5f5
+    classDef dataLayer fill:#e8f5e9
+    classDef storageLayer fill:#fff3e0
+    classDef osLayer fill:#fce4ec
+
+    class DB,VIEW,UPDATE,BATCH apiLayer
+    class TX,COMMIT,ROLLBACK txLayer
+    class BUCKET,CURSOR,GET,PUT,DELETE dataLayer
+    class NODE,PAGE,FREELIST storageLayer
+    class MMAP,FILE,FLOCK osLayer
