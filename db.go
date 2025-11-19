@@ -107,8 +107,9 @@ type DB struct {
 	opened   bool
 	rwtx     *Tx
 	txs      []*Tx
-	freelist *freelist
-	stats    Stats
+	freelist   *freelist
+	stats      Stats
+	compaction *compactionState // Compaction state for auto-compaction
 
 	pagePool sync.Pool
 
@@ -297,7 +298,7 @@ func (db *DB) mmap(minsz int) error {
 // munmap unmaps the data file from memory.
 func (db *DB) munmap() error {
 	if err := munmap(db); err != nil {
-		return fmt.Errorf("unmap error: " + err.Error())
+		return fmt.Errorf("unmap error: %s", err)
 	}
 	return nil
 }

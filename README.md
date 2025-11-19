@@ -60,6 +60,7 @@ Shopify and Heroku use Bolt-backed services every day.
   - [Nested buckets](#nested-buckets)
   - [Database backups](#database-backups)
   - [Statistics](#statistics)
+  - [Compaction](#compaction)
   - [Read-Only Mode](#read-only-mode)
   - [Mobile Use (iOS/Android)](#mobile-use-iosandroid)
 - [Resources](#resources)
@@ -608,6 +609,66 @@ go func() {
 
 It's also useful to pipe these stats to a service such as statsd for monitoring
 or to provide an HTTP endpoint that will perform a fixed-length sample.
+
+
+### Compaction
+
+Bolt databases grow but don't automatically shrink. When you delete data, those
+pages go to a freelist but the file doesn't compact. Over time this can lead to
+file bloat and fragmentation. Bolt provides compaction features to address this.
+
+#### Compaction Statistics
+
+You can monitor your database's compaction status using `CompactionStats()`:
+
+```go
+stats := db.CompactionStats()
+fmt.Printf("Free page ratio: %.2f%%\n", stats.FreePageRatio*100)
+fmt.Printf("File size: %d bytes\n", stats.FileSize)
+fmt.Printf("Used size: %d bytes\n", stats.UsedSize)
+fmt.Printf("Fragmentation: %.2f\n", stats.FragmentationIdx)
+```
+
+#### Manual Compaction
+
+To manually compact a database, use the `Compact()` method. This creates a new
+compacted database file and atomically replaces the original:
+
+```go
+if stats := db.CompactionStats(); stats.FreePageRatio > 0.5 {
+    if err := db.Compact(); err != nil {
+        log.Printf("compaction failed: %v", err)
+    }
+}
+```
+
+Note: `Compact()` briefly closes and reopens the database, so all operations
+will be paused during compaction.
+
+#### Automatic Compaction
+
+You can enable automatic background compaction that runs periodically and
+compacts when thresholds are exceeded:
+
+```go
+db.StartAutoCompaction(bolt.CompactionOptions{
+    FreePageThreshold: 0.3,      // Compact when 30% free
+    MinInterval:       time.Hour, // At most once per hour
+    MinSize:           10 << 20, // Only if file > 10 MB
+    AutoCompact:       true,
+})
+
+// Later, to stop:
+db.StopAutoCompaction()
+```
+
+The default compaction options are:
+- `FreePageThreshold`: 0.5 (50%)
+- `MinInterval`: 1 hour
+- `MinSize`: 10 MB
+- `AutoCompact`: false
+
+You can get default options using `bolt.DefaultCompactionOptions()`.
 
 
 ### Read-Only Mode
